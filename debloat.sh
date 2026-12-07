@@ -132,10 +132,24 @@ if [[ -n "$OMARCHY_PKGS" ]]; then
     info "Force-removed Omarchy packages."
 fi
 
-while [[ -n $(pacman -Qdtq) ]]; do
-    pacman -Rns --noconfirm $(pacman -Qdtq)
+# Drop the Omarchy repo before any later -Sy/-Syu, or it re-syncs from pkgs.omarchy.org.
+sed -i '/^\[omarchy\]$/,+1d' /etc/pacman.conf
+rm -f /var/lib/pacman/sync/omarchy.db
+info "Removed Omarchy pacman repository."
+
+# Purge with -Qdtt, not -Qdt: -Qdt keeps packages that are only *optionally* required,
+# which leaves base-devel and its whole toolchain (gcc, binutils, make, autoconf,
+# automake, fakeroot, pkgconf, bison, flex...) installed as dead weight.
+while [[ -n $(pacman -Qdttq) ]]; do
+    pacman -Rns --noconfirm $(pacman -Qdttq) 2>/dev/null || break
 done
-info "All orphaned dependencies purged."
+info "All orphaned and optionally-required dependencies purged."
+
+# The Omarchy template enables a desktop session unit; with Hyprland gone it fails at boot.
+systemctl disable instabox-omarchy-session.service 2>/dev/null || true
+rm -f /etc/systemd/system/multi-user.target.wants/instabox-omarchy-session.service \
+      /etc/systemd/system/instabox-omarchy-session.service
+info "Disabled the Omarchy desktop session unit."
 
 step "[5/7] Wiping Omarchy rice, home bloat, and restoring clean Arch configs..."
 if [[ -d "$HOME" ]]; then
@@ -147,12 +161,12 @@ if [[ -d "$HOME" ]]; then
     rm -f "$HOME/.config/"{chromium-flags.conf,hyprland-mimeapps.list,mimeapps.list,starship.toml,user-dirs.dirs}
 
     # Clean ~/.local and ~/.cache
-    rm -rf "$HOME/.local/share/"{omarchy,applications,icons,themes,fonts,hyprland,webkitgtk,flatpak,Trash}
-    rm -rf "$HOME/.local/bin/"omarchy*
+    rm -rf "$HOME/.local/share/"{omarchy,applications,icons,themes,fonts,hyprland,webkitgtk,flatpak,Trash,nvim,superwhisper,gvfs-metadata,mise}
+    rm -rf "$HOME/.local/state/"{omarchy,herdr,superwhisper} "$HOME/.local/bin"
     rm -rf "$HOME/.cache/"*
 
     # Reset .bash_profile and .bashrc with sky-blue (#0ea5e9) prompt: user@host ~ $
-    [[ -f "$HOME/.bashrc" ]] && cp "$HOME/.bashrc" "$HOME/.bashrc.omarchy.bak"
+    rm -f "$HOME/.bashrc.omarchy.bak"
     cat << 'BASHPROFILE' > "$HOME/.bash_profile"
 # ~/.bash_profile
 [[ -f ~/.bashrc ]] && . ~/.bashrc
@@ -180,9 +194,31 @@ rm -f /etc/profile.d/*omarchy* /etc/profile.d/*mise* /etc/profile.d/*starship*
 sed -i '/omarchy\|starship\|mise/d' /etc/profile /etc/bash.bashrc 2>/dev/null || true
 rm -rf /usr/share/omarchy /etc/skel/.config /etc/skel/.local /etc/xdg/fastfetch /usr/share/fastfetch/presets/omarchy*
 
+# Omarchy template files outside /usr/share: PAM stack, chromium policy, preboot hook,
+# and the /usr/local scripts behind the session unit.
+rm -f /etc/pam.d/omarchy-lock-password \
+      /etc/chromium/policies/managed/omarchy.json \
+      /etc/instabox/preboot.d/50-omarchy \
+      /etc/ssh/ssh_config.d/20-omarchy-keepalive.conf \
+      /etc/systemd/system/instabox-ssh-hostkeys.service.d/omarchy.conf \
+      /usr/local/sbin/instabox-omarchy-session \
+      /usr/local/sbin/instabox-ssh-hostkeys-omarchy
+rmdir /etc/chromium/policies/managed /etc/chromium/policies /etc/chromium 2>/dev/null || true
+
+# The Omarchy image downloads Node into /var/lib for provisioning; nothing needs it now.
+rm -rf /var/lib/omarchy
+info "Removed Omarchy template leftovers (PAM, chromium policy, preboot hook, /usr/local scripts)."
+
 step "[6/7] Updating Arch keyring and upgrading remaining packages (pacman -Syu)..."
 pacman -Sy --noconfirm archlinux-keyring
 pacman -Syu --noconfirm
+
+# Trim after the upgrade: -Syu rewrites man/doc/locale files for every upgraded package,
+# so trimming before it would leave them behind.
+# man-db itself is gone after the -Qdtt purge, so no man pages are reachable anyway.
+find /usr/share/locale -mindepth 1 -maxdepth 1 ! -name 'en*' ! -name 'C*' -exec rm -rf {} + 2>/dev/null || true
+rm -rf /usr/share/man /usr/share/info /usr/share/doc /usr/share/help
+info "Trimmed locales (kept en/C), man, info, doc, and help pages."
 
 # Re-assert stock Arch Linux /etc/os-release after 'filesystem' package upgrade
 rm -f /etc/os-release /usr/lib/os-release
@@ -207,7 +243,15 @@ systemctl enable --now sshd >/dev/null
 systemctl enable --now docker >/dev/null
 info "Enabled multi-user.target, sshd, and docker."
 
-pacman -Scc --noconfirm >/dev/null
+# Without this only root can use Docker: the socket is root:docker 0660 and the
+# image never adds the login user to the docker group.
+usermod -aG docker "$TARGET_USER"
+info "Added ${BOLD}$TARGET_USER${NC} to the ${BOLD}docker${NC} group."
+
+# pacman 7.1.0's -Scc --noconfirm answers only the second prompt ("remove unused
+# repositories") and leaves the first ("remove ALL files from cache?") unanswered,
+# so the package cache survives. Pipe explicit y answers instead.
+yes | pacman -Scc >/dev/null 2>&1 || true
 info "Cleared pacman package cache."
 
 PKG_COUNT=$(pacman -Q | wc -l)
