@@ -165,7 +165,7 @@ if [[ -d "$HOME" ]]; then
     rm -rf "$HOME/.local/state/"{omarchy,herdr,superwhisper} "$HOME/.local/bin"
     rm -rf "$HOME/.cache/"*
 
-    # Reset .bash_profile and .bashrc with sky-blue (#0ea5e9) prompt: user@host ~ $
+    # Reset .bash_profile and .bashrc with a blue user@host, green path prompt
     rm -f "$HOME/.bashrc.omarchy.bak"
     cat << 'BASHPROFILE' > "$HOME/.bash_profile"
 # ~/.bash_profile
@@ -180,11 +180,13 @@ unset PROMPT_COMMAND
 alias ls='ls --color=auto'
 alias grep='grep --color=auto'
 
-# Sky-blue (#0ea5e9) prompt: user@host ~ $
-PS1='\[\e[1;38;2;14;165;233m\]\u@\h\[\e[0m\] \[\e[1;37m\]\w\[\e[0m\] \[\e[1;38;2;14;165;233m\]\$\[\e[0m\] '
+# Blue user@host, green path: user@host ~ $
+# \x1B is not a PS1 escape (bash prints it literally); \e is, and \[...\] keeps
+# readline from miscounting the invisible escape bytes.
+PS1='\[\e[34m\]\u@\h\[\e[39m\] \[\e[32m\]\w\[\e[39m\] \$ '
 BASHRC
     chown "$TARGET_USER":"$TARGET_USER" "$HOME/.bashrc" "$HOME/.bash_profile"
-    info "Cleaned ${BOLD}$HOME${NC} and applied #0ea5e9 sky-blue prompt."
+    info "Cleaned ${BOLD}$HOME${NC} and applied the blue/green prompt."
 else
     warn "Directory $HOME not found; skipping user home cleanup."
 fi
